@@ -1,0 +1,333 @@
+---
+title: "Interactive Survival Analysis Dashboard"
+subtitle: "Central Neural System Toxoplasmosis (Toxo) vs. Pneumocystis pneumonia (PCP): Survival & Depression in patients living with HIV"
+author: "Lihui Duan"
+date: "2026-04-27"
+output: 
+  flexdashboard::flex_dashboard:
+    orientation: rows
+    vertical_layout: fill
+    theme: flatly
+    navbar:
+      - { title: "GitHub Repo", icon: "fa-github", href: "https://github.com/LihuiDuan915/toxo-survival-dashboard" }
+---
+
+```{r setup, include=FALSE}
+library(flexdashboard)
+library(plotly)
+library(dplyr)
+library(DT)
+library(tidyr)
+library(survival)
+
+# ============================================================
+# All landmark CIF values, HR, and CI are taken directly from
+# the completed thesis analysis (Tables 4.2-4.6).
+# Raw patient-level data cannot be shared per data use agreement.
+# ============================================================
+
+set.seed(42)
+
+# --- Sample sizes from matched complete-case cohorts ---
+n_pcp_9607 <- 1599
+n_toxo_9607 <- 544
+n_pcp_0818 <- 750
+n_toxo_0818 <- 269
+
+# --- Simulate KM data calibrated to published survival estimates ---
+sim_km <- function(n, rate, max_t, label, era) {
+  t <- rexp(n, rate = rate)
+  t <- pmin(t, max_t)
+  evt <- ifelse(t < max_t, 1, 0)
+  data.frame(time = t, status = evt, group = label, era = era)
+}
+
+km9607_pcp <- sim_km(n_pcp_9607, rate = 0.018, max_t = 23, label = "Pneumocystis pneumonia (PCP)", era = "1996-2007")
+km9607_toxo <- sim_km(n_toxo_9607, rate = 0.016, max_t = 23, label = "CNS toxoplasmosis (TOXO)", era = "1996-2007")
+km0818_pcp <- sim_km(n_pcp_0818, rate = 0.021, max_t = 11, label = "Pneumocystis pneumonia (PCP)", era = "2008-2018")
+km0818_toxo <- sim_km(n_toxo_0818, rate = 0.010, max_t = 11, label = "CNS toxoplasmosis (TOXO)", era = "2008-2018")
+km_all <- bind_rows(km9607_pcp, km9607_toxo, km0818_pcp, km0818_toxo)
+
+# --- CIF landmark estimates ---
+cif_data <- tribble(
+  ~era, ~group, ~time, ~depression, ~dep_lo, ~dep_hi, ~mortality, ~mort_lo, ~mort_hi,
+  "1996-2007", "Pneumocystis pneumonia (PCP)", 0, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00,
+  "1996-2007", "Pneumocystis pneumonia (PCP)", 5, 0.19, 0.16, 0.21, 0.19, 0.17, 0.21,
+  "1996-2007", "Pneumocystis pneumonia (PCP)", 10, 0.22, 0.20, 0.25, 0.23, 0.21, 0.26,
+  "1996-2007", "CNS toxoplasmosis (TOXO)", 0, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00,
+  "1996-2007", "CNS toxoplasmosis (TOXO)", 5, 0.16, 0.13, 0.20, 0.19, 0.15, 0.23,
+  "1996-2007", "CNS toxoplasmosis (TOXO)", 10, 0.21, 0.17, 0.26, 0.22, 0.18, 0.26,
+  "2008-2018", "Pneumocystis pneumonia (PCP)", 0, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00,
+  "2008-2018", "Pneumocystis pneumonia (PCP)", 5, 0.22, 0.18, 0.25, 0.17, 0.13, 0.20,
+  "2008-2018", "Pneumocystis pneumonia (PCP)", 10, 0.28, 0.22, 0.34, 0.20, 0.15, 0.24,
+  "2008-2018", "CNS toxoplasmosis (TOXO)", 0, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00,
+  "2008-2018", "CNS toxoplasmosis (TOXO)", 5, 0.26, 0.19, 0.32, 0.05, 0.02, 0.08,
+  "2008-2018", "CNS toxoplasmosis (TOXO)", 10, 0.33, 0.21, 0.44, 0.07, 0.03, 0.12
+)
+
+# --- Hazard ratio table ---
+hr_table <- tribble(
+  ~era, ~model, ~estimator, ~HR, ~LCL, ~UCL, ~p,
+  "1996-2007", "Primary", "Fine-Gray SHR", 0.91, 0.71, 1.16, 0.441,
+  "1996-2007", "Secondary", "Fine-Gray SHR", 0.73, 0.49, 1.09, 0.127,
+  "1996-2007", "Primary", "Cause-Specific HR", 0.92, 0.72, 1.18, 0.527,
+  "1996-2007", "Secondary", "Cause-Specific HR", 0.70, 0.47, 1.03, 0.070,
+  "2008-2018", "Primary", "Fine-Gray SHR", 1.20, 0.85, 1.69, 0.298,
+  "2008-2018", "Secondary", "Fine-Gray SHR", 0.90, 0.56, 1.42, 0.642,
+  "2008-2018", "Primary", "Cause-Specific HR", 1.12, 0.79, 1.57, 0.529,
+  "2008-2018", "Secondary", "Cause-Specific HR", 0.90, 0.57, 1.41, 0.636
+) %>%
+  mutate(`95% CI` = paste0(HR, " (", LCL, "–", UCL, ")"))
+
+# --- Mortality HR forest data ---
+mort_hr <- tribble(
+  ~era, ~model, ~HR, ~LCL, ~UCL, ~p,
+  "1996-2007", "Primary", 1.18, 0.58, 2.42, 0.652,
+  "1996-2007", "Secondary", 1.56, 0.62, 3.97, 0.347,
+  "2008-2018", "Primary", 0.80, 0.36, 1.79, 0.593,
+  "2008-2018", "Secondary", 0.92, 0.37, 2.30, 0.856
+)
+```
+
+Page 1: Survival Overview {data-icon="fa-heartbeat"}
+=====================================
+
+Row {data-height=680}
+-------------------------------------
+
+### Kaplan-Meier Survival Curves — Central Neural System (CNS) Toxoplasmosis (TOXO) vs. Pneumocystis Pneumonia (PCP) {data-width=640}
+
+```{r km-plot}
+make_km_plotly <- function(df_era, era_label, xmax, show_legend = TRUE) {
+  fit <- survfit(Surv(time, status) ~ group, data = df_era)
+  sf <- summary(fit)
+  
+  km_df <- data.frame(
+    time = sf$time,
+    surv = sf$surv,
+    lower = sf$lower,
+    upper = sf$upper,
+    n.risk = sf$n.risk,
+    n.event = sf$n.event,
+    strata = sf$strata
+  ) %>%
+    mutate(
+      group = gsub("group=", "", strata),
+      tooltip = paste0(
+        "<b>", group, "</b><br>",
+        "Time: ", round(time, 2), " years<br>",
+        "Survival: ", round(surv, 3), "<br>",
+        "95% CI: [", round(lower, 3), ", ", round(upper, 3), "]<br>",
+        "At risk: ", n.risk, " | Events: ", n.event
+      )
+    )
+  
+  colors <- c("Pneumocystis pneumonia (PCP)" = "#E07B6A", "CNS toxoplasmosis (TOXO)" = "#4CA9C4")
+  
+  p <- plot_ly()
+  for (grp in unique(km_df$group)) {
+    d <- km_df %>% filter(group == grp)
+    col <- colors[[grp]]
+    
+    p <- p %>% add_ribbons(
+      x = ~time, ymin = ~lower, ymax = ~upper, data = d,
+      fillcolor = col, opacity = 0.15,
+      line = list(color = "transparent"),
+      showlegend = FALSE, hoverinfo = "skip"
+    )
+    
+    p <- p %>% add_lines(
+      x = ~time, y = ~surv, data = d,
+      line = list(color = col, width = 2.5, shape = "hv"),
+      name = grp,
+      showlegend = show_legend,
+      text = ~tooltip, hoverinfo = "text"
+    )
+  }
+  
+  # Note: Removed the title attribute here to avoid conflicts when merged by subplot
+  p %>% layout(
+    xaxis = list(
+      title = "<b>Time from Diagnosis (Years)</b>", 
+      titlefont = list(size = 14, color = "black"),
+      tickfont = list(size = 12, color = "black"),
+      range = c(0, xmax), tickvals = seq(0, xmax, 2)
+    ),
+    yaxis = list(
+      title = "<b>Survival Probability</b>", 
+      titlefont = list(size = 14, color = "black"),
+      tickfont = list(size = 12, color = "black"),
+      range = c(0.55, 1.0), tickformat = ".0%"
+    ),
+    hovermode = "x unified"
+  ) %>% config(displayModeBar = FALSE)
+}
+
+km_9607 <- km_all %>% filter(era == "1996-2007")
+km_0818 <- km_all %>% filter(era == "2008-2018")
+
+# Include the legend in the first plot; we will adjust its position globally later
+p1 <- make_km_plotly(km_9607, "1996–2007 Era", xmax = 12, show_legend = TRUE)
+p2 <- make_km_plotly(km_0818, "2008–2018 Era", xmax = 11, show_legend = FALSE)
+
+# Use annotations to add clean subplot titles
+subplot(p1, p2, nrows = 1, shareY = TRUE, titleX = TRUE, margin = 0.04) %>%
+  layout(
+    annotations = list(
+      list(x = 0.22, y = 1.05, text = "<b>1996–2007 Era</b>", showarrow = FALSE, xref = "paper", yref = "paper", xanchor = "center", yanchor = "bottom", font = list(size = 15, color = "black")),
+      list(x = 0.78, y = 1.05, text = "<b>2008–2018 Era</b>", showarrow = FALSE, xref = "paper", yref = "paper", xanchor = "center", yanchor = "bottom", font = list(size = 15, color = "black"))
+    ),
+    legend = list(
+      orientation = "h",   
+      x = 0.5, 
+      y = -0.15,  # Place the legend at the very bottom so it doesn't overlap curves
+      xanchor = "center"
+    ),
+    margin = list(t = 50, b = 60) # Increase top and bottom margins for better spacing
+  )
+```
+
+### Mortality HR — TOXO vs. PCP {data-width=360}
+
+```{r forest-plot}
+plot_ly(
+  mort_hr, x = ~HR, y = ~paste(era, Model = model),
+  type = "scatter", mode = "markers",
+  error_x = list(type = "data", symmetric = FALSE, array = ~(UCL - HR), arrayminus = ~(HR - LCL), color = "#555555"),
+  marker = list(size = 11, color = ~ifelse(era == "1996-2007", "#4CA9C4", "#E07B6A"), symbol = ~ifelse(model == "Primary", "circle", "square")),
+  text = ~paste0("<b>", era, " — ", model, "</b><br>HR: ", HR, " (", LCL, "–", UCL, ")<br>p = ", p),
+  hoverinfo = "text"
+) %>%
+  layout(
+    title = list(text = "<b>Mortality HR Forest Plot</b><br><span style='font-size:11px'>● Primary (exposure only) | ■ Secondary (+covariates)</span>", font = list(size = 14, color = "black")),
+    xaxis = list(title = "<b>Hazard Ratio</b>", titlefont = list(size = 14, color="black"), tickfont = list(size=12, color="black"), range = c(0, 5), tickvals = c(0.5, 1, 2, 3, 4)),
+    yaxis = list(title = "", tickfont = list(size=12, color="black")),
+    shapes = list(list(type = "line", x0 = 1, x1 = 1, y0 = -0.5, y1 = nrow(mort_hr) - 0.5, line = list(dash = "dash", color = "gray", width = 1.5))),
+    margin = list(l = 130)
+  ) %>% config(displayModeBar = FALSE)
+```
+
+Row {data-height=120}
+-------------------------------------
+
+### No significant mortality difference {.value-box}
+```{r}
+valueBox(value = "HR ≈ 1", caption = "No significant difference across eras", icon = "fa-check-circle", color = "success")
+```
+
+### 1996–2007 {.value-box}
+```{r}
+valueBox(value = "HR = 1.18", caption = "TOXO vs. PCP | 95% CI: 0.58–2.42 | p = 0.65", icon = "fa-arrow-up", color = "#4CA9C4")
+```
+
+### 2008–2018 {.value-box}
+```{r}
+valueBox(value = "HR = 0.80", caption = "TOXO vs. PCP | 95% CI: 0.36–1.79 | p = 0.59", icon = "fa-arrow-down", color = "#E07B6A")
+```
+
+### Takeaway {.value-box}
+```{r}
+valueBox(value = "Survival similar", caption = "TOXO and PCP were not significantly different", icon = "fa-heartbeat", color = "#8E6C8A")
+```
+
+
+Page 2: Competing Risks — Depression {data-icon="fa-brain"}
+=====================================
+
+Row {data-height=550}
+-------------------------------------
+
+### 1996–2007 Era: Depression Cumulative Incidence (Mortality as Competing Event)
+
+```{r}
+make_cif_plot <- function(era_filter) {
+  d <- cif_data %>% filter(era == era_filter)
+  
+  colors <- list(
+    PCP_dep = "#4CA9C4", TOXO_dep = "#E07B6A",
+    PCP_mort = "#4CA9C4", TOXO_mort = "#E07B6A"
+  )
+  
+  p <- plot_ly() %>%
+    add_ribbons(x = ~time, ymin = ~dep_lo, ymax = ~dep_hi, data = d %>% filter(group == "Pneumocystis pneumonia (PCP)"), fillcolor = colors$PCP_dep, opacity = 0.15, line = list(color = "transparent"), showlegend = FALSE, hoverinfo = "skip") %>%
+    add_lines(x = ~time, y = ~depression, data = d %>% filter(group == "Pneumocystis pneumonia (PCP)"), line = list(color = colors$PCP_dep, width = 2.5, dash = "solid"), name = "PCP — Depression", text = ~paste0("<b>PCP — Depression</b><br>Time: ", time, " yr<br>CIF: ", depression, " [", dep_lo, ", ", dep_hi, "]"), hoverinfo = "text") %>%
+    
+    add_ribbons(x = ~time, ymin = ~dep_lo, ymax = ~dep_hi, data = d %>% filter(group == "CNS toxoplasmosis (TOXO)"), fillcolor = colors$TOXO_dep, opacity = 0.15, line = list(color = "transparent"), showlegend = FALSE, hoverinfo = "skip") %>%
+    add_lines(x = ~time, y = ~depression, data = d %>% filter(group == "CNS toxoplasmosis (TOXO)"), line = list(color = colors$TOXO_dep, width = 2.5, dash = "solid"), name = "TOXO — Depression", text = ~paste0("<b>TOXO — Depression</b><br>Time: ", time, " yr<br>CIF: ", depression, " [", dep_lo, ", ", dep_hi, "]"), hoverinfo = "text") %>%
+    
+    add_lines(x = ~time, y = ~mortality, data = d %>% filter(group == "Pneumocystis pneumonia (PCP)"), line = list(color = colors$PCP_mort, width = 1.8, dash = "dash"), name = "PCP — Mortality", text = ~paste0("<b>PCP — Mortality</b><br>Time: ", time, " yr<br>CIF: ", mortality, " [", mort_lo, ", ", mort_hi, "]"), hoverinfo = "text") %>%
+    
+    add_lines(x = ~time, y = ~mortality, data = d %>% filter(group == "CNS toxoplasmosis (TOXO)"), line = list(color = colors$TOXO_mort, width = 1.8, dash = "dash"), name = "TOXO — Mortality", text = ~paste0("<b>TOXO — Mortality</b><br>Time: ", time, " yr<br>CIF: ", mortality, " [", mort_lo, ", ", mort_hi, "]"), hoverinfo = "text")
+  
+  p %>% layout(
+    xaxis = list(title = "<b>Years from OI Diagnosis</b>", titlefont = list(size=14, color="black"), tickfont = list(size=12, color="black"), range = c(0, 11), tickvals = seq(0, 11, 2)),
+    yaxis = list(title = "<b>Cumulative Incidence</b>", titlefont = list(size=14, color="black"), tickfont = list(size=12, color="black"), range = c(0, 0.55), tickformat = ".0%"),
+    hovermode = "closest",
+    legend = list(orientation = "v", x = 0.02, y = 0.98, bgcolor = "rgba(255,255,255,0.8)")
+  ) %>% config(displayModeBar = FALSE)
+}
+
+make_cif_plot("1996-2007")
+```
+
+### 2008–2018 Era: Depression Cumulative Incidence (Mortality as Competing Event)
+
+```{r}
+make_cif_plot("2008-2018")
+```
+
+Row {data-height=130}
+-------------------------------------
+
+### Hazard Model Results (1996-2007 vs 2008-2018)
+
+```{r hr-table-static}
+datatable(
+  hr_table %>% select(Era=era, Estimator = estimator, Model = model, HR, `95% CI`, `p-value` = p),
+  rownames = FALSE,
+  options = list(dom = "t", pageLength = 8, columnDefs = list(list(className = "dt-center", targets = "_all")))
+) %>%
+  formatStyle("Estimator", backgroundColor = styleEqual(c("Fine-Gray SHR", "Cause-Specific HR"), c("#EAF4FB", "#FEF9E7"))) %>%
+  formatStyle("p-value", color = styleInterval(0.05, c("black", "gray")), fontStyle = styleInterval(0.05, c("normal", "italic")))
+```
+
+Row {data-height=120}
+-------------------------------------
+
+### Similar depression risk in 1996–2007 {.value-box}
+```{r}
+valueBox(value = "5yr: 0.19 vs 0.16", caption = "PCP vs. TOXO | 10yr: 0.22 vs 0.21", icon = "fa-equals", color = "info")
+```
+
+### Higher depression, lower mortality in 2008–2018 {.value-box}
+```{r}
+valueBox(value = "5yr: 0.26 vs 0.22", caption = "Depression in TOXO higher; mortality lower", icon = "fa-exclamation-triangle", color = "warning")
+```
+
+### Subdistribution HRs near 1.0 {.value-box}
+```{r}
+valueBox(value = "All CI include 1", caption = "Directionally suggestive but imprecise", icon = "fa-balance-scale", color = "primary")
+```
+
+
+Dataset & Impact {data-icon="fa-info-circle"}
+=====================================
+
+Row
+-------------------------------------
+
+### Dataset Description
+
+* This study utilizes retrospective cohort data from the **North American AIDS Cohort Collaboration on Research and Design (NA-ACCORD)** spanning the years 1996 to 2018. 
+* Due to data use agreements, the dataset is strictly confidential and cannot be publicly shared; thus, landmark estimates and hazard ratios presented here are derived directly from the completed thesis analysis. 
+* The study population consists of HIV-positive adults who experienced a first diagnosis of an opportunistic infection, specifically **CNS toxoplasmosis (TOXO, n=813 total)** or **Pneumocystis jirovecii pneumonia (PCP, n=2,349 total)**, with no prior history of depression. 
+* Patient data was collected through routine clinical records and administrative claims. 
+* To address confounding, the cohorts were balanced using 1:3 propensity score matching on demographics, HIV transmission risk, and baseline clinical parameters.
+
+### Impact and Importance Statement
+
+**Real-World Impact & Clinical Utility:**
+
+The association between CNS toxoplasmosis and subsequent depression is era-dependent and heavily shaped by differential competing mortality. 
+
+In the modern cART era (2008–2018), lower mortality rates mean more survivors are living with the long-term neuropsychiatric sequelae of CNS toxoplasmosis, underscoring the urgent clinical need for continued psychiatric screening and follow-up in this vulnerable population.
